@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1872, initial-scale=1">
+<style>
+/*FONTS*/
+  :root { --ink:#000; --paper:#fff; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html, body { width:1872px; height:1404px; overflow:hidden; background:var(--paper); color:var(--ink);
+    font-family:InterEmbed, Inter, "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing:none; }
+  .wrap { padding:32px 40px 30px; height:100%; display:flex; flex-direction:column; }
+
+  header { display:flex; align-items:flex-end; justify-content:space-between;
+    border-bottom:7px solid var(--ink); padding-bottom:18px; margin-bottom:24px; }
+  .today-big { font-size:84px; font-weight:800; line-height:1; letter-spacing:-2px; }
+  .today-date { font-size:46px; font-weight:700; margin-left:24px; }
+  .meta { text-align:right; font-size:30px; font-weight:700; line-height:1.3; }
+  .legend { display:flex; justify-content:flex-end; gap:30px; margin-bottom:8px; }
+  .legend span { display:flex; align-items:center; white-space:nowrap; }
+  .sw { display:inline-block; width:52px; height:34px; border:3px solid var(--ink); margin-right:12px; }
+
+  .grid { flex:1; display:grid; gap:22px; min-height:0; }
+  .col { display:flex; flex-direction:column; min-height:0; border:4px solid var(--ink); }
+  .col.today { border-width:7px; }
+  .dayhead { background:var(--ink); color:var(--paper); padding:12px 18px 14px; }
+  .dayhead .lbl { font-size:32px; font-weight:800; text-transform:uppercase; letter-spacing:1px; }
+  .dayhead .dt  { font-size:54px; font-weight:800; line-height:1; margin-top:4px; }
+
+  .events { padding:4px 14px 0; overflow:hidden; flex:1; }
+  .ev, .allday { margin-top:12px; padding:10px 14px 12px; border:3px solid var(--ink); }
+  .allday { font-size:36px; font-weight:800; line-height:1.15; border-width:4px; }
+  .ev .t { font-size:32px; font-weight:800; line-height:1.1; }
+  .ev .n { font-size:39px; font-weight:700; line-height:1.12; margin-top:4px;
+    display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; overflow:hidden; }
+  .free { font-size:38px; font-weight:700; margin-top:20px; }
+  .more { font-size:34px; font-weight:800; padding:12px 0; }
+  .warn { font-size:30px; font-weight:800; margin-top:6px; }
+
+  /* Calendar shading: kept light so black text stays crisp on e-paper */
+  .s-gray  { background:#d6d6d6; }
+  .s-hatch { background:repeating-linear-gradient(135deg, #fff 0 11px, #b4b4b4 11px 15px); }
+  .s-dots  { background-color:#fff; background-image:radial-gradient(#9a9a9a 2.6px, transparent 3px); background-size:13px 13px; }
+  .s-bar   { background:#fff; border-left-width:16px !important; }
+  .s-plain { background:#fff; }
+  /* Keep text legible over textures */
+  .s-hatch .n, .s-hatch .t, .s-dots .n, .s-dots .t, .allday.s-hatch .x, .allday.s-dots .x {
+    background:#fff; box-decoration-break:clone; -webkit-box-decoration-break:clone; padding:0 6px; }
+  .s-hatch .t, .s-dots .t { display:inline-block; }
+  .s-hatch .n, .s-dots .n { display:inline; }
+  .s-hatch .nwrap, .s-dots .nwrap { margin-top:6px; display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; overflow:hidden; line-height:1.22; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div><span class="today-big" id="dow"></span><span class="today-date" id="date"></span></div>
+    <div class="meta"><div class="legend" id="legend"></div><div id="upd"></div></div>
+  </header>
+  <div class="grid" id="grid"></div>
+</div>
+<script>
+function esc(s){ return String(s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+function textured(s){ return s === 'hatch' || s === 'dots'; }
+function render(D){
+  document.getElementById('dow').textContent = D.todayLong;
+  document.getElementById('date').textContent = D.todayDate;
+  document.getElementById('legend').innerHTML = D.calendars.map(function(c){
+    return '<span><i class="sw s-' + esc(c.style) + '"></i>' + esc(c.label) + '</span>'; }).join('');
+  document.getElementById('upd').innerHTML = 'Updated ' + esc(D.updated) +
+    (D.missing && D.missing.length ? '<div class="warn">Not found: ' + esc(D.missing.join(', ')) + '</div>' : '');
+  var g = document.getElementById('grid');
+  g.style.gridTemplateColumns = 'repeat(' + D.days.length + ', 1fr)';
+  g.innerHTML = D.days.map(function(d, i){
+    var h = '<div class="col' + (i === 0 ? ' today' : '') + '"><div class="dayhead">' +
+      '<div class="lbl">' + esc(d.label) + '</div><div class="dt">' + esc(d.weekday) + ' ' + esc(d.day) + ' ' + esc(d.month) + '</div></div><div class="events">';
+    d.allDay.forEach(function(a){
+      var tx = textured(a.style);
+      h += '<div class="allday s-' + esc(a.style) + '">' + (tx ? '<span class="x" style="background:#fff;padding:0 6px;-webkit-box-decoration-break:clone;box-decoration-break:clone;line-height:1.25">' + esc(a.title) + '</span>' : esc(a.title)) + '</div>'; });
+    d.timed.forEach(function(e){
+      var tx = textured(e.style);
+      var time = esc(e.start) + (e.end ? '–' + esc(e.end) : '');
+      h += '<div class="ev s-' + esc(e.style) + '"><div class="t">' + time + '</div>' +
+        (tx ? '<div class="nwrap"><span class="n">' + esc(e.title) + '</span></div>' : '<div class="n">' + esc(e.title) + '</div>') + '</div>'; });
+    if (!d.allDay.length && !d.timed.length) h += '<div class="free">Nothing scheduled</div>';
+    if (d.more) h += '<div class="more">+' + d.more + ' more</div>';
+    return h + '</div></div>';
+  }).join('');
+}
+/*DATA_LOADER*/
+</script>
+</body>
+</html>

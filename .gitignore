@@ -1,0 +1,4 @@
+# Filled-in copies with your secret / links: keep them out of git
+*.local.html
+*.local.gs
+private/

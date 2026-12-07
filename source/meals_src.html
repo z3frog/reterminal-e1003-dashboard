@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1872, initial-scale=1">
+<style>
+/*FONTS*/
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html, body { width:1872px; height:1404px; overflow:hidden; background:#fff; color:#000;
+    font-family:InterEmbed, Inter, "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing:none; }
+  .wrap { padding:22px 28px 22px; height:100%; display:flex; flex-direction:column; }
+  .box { flex:1; min-height:0; overflow:hidden; display:flex; flex-direction:column; }
+  .cap { display:flex; justify-content:space-between; align-items:baseline; font-weight:700; font-size:0.8em; margin-bottom:0.3em; }
+  .cap b { font-weight:800; font-size:1.25em; text-transform:uppercase; letter-spacing:0.06em; }
+  .tw { flex:1; min-height:0; }
+  table { width:100%; height:100%; border-collapse:collapse; table-layout:fixed; }
+  td, th { border:3px solid #000; padding:0.22em 0.4em; vertical-align:top; text-align:left;
+    font-weight:700; line-height:1.14; overflow-wrap:break-word; }
+  thead th { background:#000; color:#fff; font-weight:800; vertical-align:middle; }
+  tbody th { font-weight:800; vertical-align:middle; background:#fff; font-size:0.85em; }
+  .c { overflow:hidden; }
+  .nw { white-space:nowrap; }
+  thead th:first-child { font-size:0.8em; }   /* week date in A1: smaller so it wraps onto fewer lines */
+  table.fitting .c { overflow-wrap:normal; }
+  tr.sub td, tr.sub th { background:#dcdcdc; font-weight:500; font-style:italic; }
+  .tag { display:block; font-size:0.62em; letter-spacing:0.12em; font-weight:800; }
+
+  /* Today: shared */
+  .today { font-size:1.14em; }
+
+  /* invert: black column, white text */
+  .s-invert thead th.today { background:#fff; color:#000; box-shadow:inset 0 0 0 0.22em #000; }
+  .s-invert td.today { background:#000; color:#fff; border-color:#000; }
+  .s-invert td.today { border-top-color:#fff; border-bottom-color:#fff; }   /* white grid lines inside today's column */
+  .s-invert tbody tr:last-child td.today { border-bottom-color:#000; }
+  .s-invert tbody tr:first-child td.today { border-top-color:#000; }
+  .s-invert tr.sub td.today { background:#4a4a4a; color:#fff; }
+
+  /* outline: thick frame */
+  .s-outline thead th.today { background:#fff; color:#000; }
+  .s-outline .today { border-left:0.32em solid #000; border-right:0.32em solid #000; }
+  .s-outline tbody tr:last-child td.today { border-bottom:0.32em solid #000; }
+  .s-outline thead th.today { border-top:0.32em solid #000; }
+
+  /* dim: other days gray */
+  .s-dim td:not(.today), .s-dim thead th:not(.today):not(:first-child) { color:#8a8a8a; }
+  .s-dim thead th:not(.today):not(:first-child) { background:#6a6a6a; color:#fff; }
+  .s-dim tbody th { color:#000; }
+  .s-dim thead th.today { background:#000; color:#fff; }
+  .s-dim .today { border-left:0.2em solid #000; border-right:0.2em solid #000; }
+
+  .msg { flex:1; display:flex; flex-direction:column; justify-content:center; align-items:center; text-align:center;
+    border:5px solid #000; font-size:2.6em; font-weight:800; line-height:1.15; padding:1em; }
+  .msg small { display:block; font-size:0.42em; font-weight:700; margin-top:1em; }
+  .err { font-size:52px; font-weight:800; line-height:1.25; margin-top:30px; }
+  .err small { display:block; font-size:34px; font-weight:700; margin-top:24px; }
+</style>
+</head>
+<body>
+<div class="wrap"><div class="box" id="box"></div></div>
+<script>
+function words(s){ return String(s).split(/(\s+)/).map(function(w){ return /^\s+$/.test(w) ? w : '<span class="nw">' + esc(w) + '</span>'; }).join('').replace(/\n/g,'<br>'); }
+function esc(s){ return String(s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }).replace(/\n/g,'<br>'); }
+function render(D){
+  var box = document.getElementById('box');
+  if (D.error) { box.innerHTML = '<div class="err">Meal plan unavailable<small>' + esc(D.error) + '</small></div>'; return; }
+  if (D.message) {
+    box.innerHTML = '<div class="cap"><b>' + esc(D.label || '') + '</b><span>Updated ' + esc(D.updated || '') + '</span></div>' +
+      '<div class="msg"><div>' + esc(D.message) + '</div>' + (D.hint ? '<small>' + esc(D.hint) + '</small>' : '') + '</div>';
+    box.style.fontSize = '40px';
+    return;
+  }
+  var T = (D.tables || [])[0];
+  if (!T || !T.rows || !T.rows.length) { box.innerHTML = '<div class="err">This tab is empty</div>'; return; }
+  var subs = (D.subRows || []).map(function(s){ return s.toLowerCase(); });
+  var rows = T.rows, head = rows[0], n = head.length;
+  var today = (D.today || '').slice(0, 3).toLowerCase(), tcol = -1;
+  if (D.highlightToday && today) head.forEach(function(c, i){ if (i > 0 && String(c).trim().slice(0,3).toLowerCase() === today) tcol = i; });
+
+  // Column widths are set in fit() below: the first column is only as wide as its longest word,
+  // the day columns share the rest equally, and today's column gets 1.7 shares.
+  var cols = '';
+  for (var i = 0; i < n; i++) cols += '<col>';
+
+  var h = '<div class="cap"><b>' + esc(D.label || '') + '</b><span>Updated ' + esc(D.updated || '') + '</span></div><div class="tw"><table class="s-' + esc(D.todayStyle || 'invert') + '"><colgroup>' + cols + '</colgroup><thead><tr>' +
+    head.map(function(c, i){ return '<th' + (i === tcol ? ' class="today"' : '') + '><div class="c">' + (i === tcol ? '<span class="tag">TODAY</span>' : '') + (i === 0 ? words(c) : esc(c)) + '</div></th>'; }).join('') +
+    '</tr></thead><tbody>';
+  rows.slice(1).forEach(function(r){
+    var sub = subs.indexOf(String(r[0] || '').trim().toLowerCase()) >= 0;
+    h += '<tr' + (sub ? ' class="sub"' : '') + '>' + r.map(function(c, i){
+      if (i === 0) return '<th><div class="c">' + words(c) + '</div></th>';
+      return '<td' + (i === tcol ? ' class="today"' : '') + '><div class="c">' + esc(c) + '</div></td>';
+    }).join('') + '</tr>';
+  });
+  box.innerHTML = h + '</tbody></table></div>';
+
+  fitMeals_(box, tcol, n);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(function(){ fitMeals_(box, tcol, n); });
+}
+
+// Picks the largest text size at which the table fits the screen AND no word is split across lines.
+function fitMeals_(box, tcol, n){
+  var tw = box.querySelector('.tw'), t = box.querySelector('table');
+  if (!tw || !t) return;
+  var colEls = [].slice.call(t.querySelectorAll('col'));
+  var cells = [].slice.call(t.querySelectorAll('.c'));
+  var labelCells = [].slice.call(t.querySelectorAll('tr > :first-child .c'));
+
+  function longestLabelWord(){
+    var w = 0;
+    labelCells.forEach(function(c){
+      String(c.textContent).split(/\s+/).forEach(function(word){
+        if (!word) return;
+        var sp = document.createElement('span');
+        sp.style.whiteSpace = 'nowrap'; sp.style.display = 'inline-block';
+        sp.textContent = word; c.appendChild(sp);
+        w = Math.max(w, sp.getBoundingClientRect().width);
+        c.removeChild(sp);
+      });
+    });
+    return w;
+  }
+  function setWidths(){
+    var cell = labelCells[0] ? labelCells[0].parentNode : null;
+    var pad = cell ? parseFloat(getComputedStyle(cell).paddingLeft) * 2 : 20;
+    var first = Math.ceil(longestLabelWord() + pad + 8);
+    var shares = (n - 1) + (tcol > 0 ? 0.7 : 0);
+    var unit = (tw.clientWidth - first - 3 * (n + 1)) / shares; // leave room for the grid lines
+    colEls.forEach(function(col, i){
+      col.style.width = (i === 0 ? first : (i === tcol ? unit * 1.7 : unit)) + 'px';
+    });
+  }
+  function tooBig(){
+    if (t.offsetHeight > tw.clientHeight || t.scrollWidth > tw.clientWidth) return true;
+    for (var k = 0; k < cells.length; k++) if (cells[k].scrollWidth > cells[k].clientWidth + 1) return true;
+    return false;
+  }
+  t.style.height = 'auto';
+  t.classList.add('fitting');
+  function tryAt(px){ box.style.fontSize = px + 'px'; setWidths(); return !tooBig(); }
+  // Binary search for the largest size between 12 and 60 px that fits (about 6 tries instead of ~30).
+  var lo = 12, hi = 60;
+  while (lo < hi) { var mid = Math.ceil((lo + hi) / 2); if (tryAt(mid)) lo = mid; else hi = mid - 1; }
+  tryAt(lo);
+  t.classList.remove('fitting');
+  t.style.height = '100%';
+}
+/*DATA_LOADER*/
+</script>
+</body>
+</html>
