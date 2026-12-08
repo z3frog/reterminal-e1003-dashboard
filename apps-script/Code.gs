@@ -9,43 +9,15 @@
  *   ...&view=meals&format=js               -> the meal plan (see Meals.gs)
  * Requests without the right key get "Not authorised" and no calendar data.
  *
- * Seeedash gives a page only ~3 seconds to load, so the calendar is prepared in the
- * background every 10 minutes and served instantly from a cache.
+ * Seeedash gives a page only ~3 seconds to load, so the calendar and meal plan are prepared in the
+ * background and served instantly from a cache. If a background run fails, the last good copy stays.
  * One-time setup: run setupAutoRefresh() from the editor (choose it in the function menu, click Run).
+ * Check on it any time: run healthReport() and read the log.
  *
  * After editing: Save, then Deploy > Manage deployments > Edit > Version: New version > Deploy.
  */
 
-const CONFIG = {
-  // name  = calendar name exactly as in Google Calendar's left sidebar
-  // label = what the screen shows
-  // style = shading for that calendar's events:
-  //         'gray'   light gray fill
-  //         'hatch'  diagonal hatching
-  //         'dots'   dotted texture
-  //         'bar'    white with a thick black bar on the left
-  //         'plain'  white, no shading
-  calendars: [
-    { name: 'My Calendar',            label: 'Me',        style: 'gray'  },
-    { name: 'Family',                 label: 'Family',    style: 'plain' },
-  ],
-
-  // How many days to show, starting today.
-  days: 5,
-
-  // Your time zone.
-  timeZone: 'Asia/Hong_Kong',
-
-  // Max timed events listed per day before "+N more".
-  maxEventsPerDay: 6,
-
-  // How often the background refresh runs (minutes: 1, 5, 10, 15 or 30).
-  refreshMinutes: 10,
-
-  // Secret key. The page only loads when the URL ends with ?key=<this value>.
-  // Change it (and redeploy) at any time to cut off old links.
-  secret: 'PASTE_SECRET_HERE',
-};
+// Settings live in Config.gs (copy Config.example.gs to start).
 
 const CACHE_KEY = 'calendar_data_v2';
 
@@ -82,29 +54,104 @@ function doGet(e) {
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
-/** Fast path: cached copy if available, otherwise build now (slower) and cache it. */
+/** Fast path: cached copy, then the last good copy kept in script properties, then build now (slow). */
 function getDataJson_() {
   const cached = CacheService.getScriptCache().get(CACHE_KEY);
   if (cached) return cached;
-  return refreshCache();
+  const backup = PropertiesService.getScriptProperties().getProperty(CACHE_KEY);
+  if (backup) return backup;
+  try { return JSON.stringify(buildData_()); } // first ever request: build now (slower)
+  catch (e) { return JSON.stringify({ updated: '--:--', todayLong: '', todayDate: 'Calendar loading…', calendars: [], missing: [], days: [] }); }
 }
 
-/** Builds the calendar data and stores it. Runs automatically every few minutes. */
+/**
+ * Background refresh of the calendar (runs every CONFIG.refreshMinutes).
+ * If Google Calendar has a hiccup, the last good copy stays on screen and the error is only logged,
+ * so a failed run never blanks the display.
+ */
+function refreshCalendar() {
+  return runGuarded_('calendar', function () {
+    const json = JSON.stringify(withRetry_(buildData_));
+    CacheService.getScriptCache().put(CACHE_KEY, json, 21600); // kept up to 6 hours
+    if (json.length < 9000) PropertiesService.getScriptProperties().setProperty(CACHE_KEY, json); // long-term backup
+    return json;
+  });
+}
+
+/** Refreshes everything now (calendar and meal plan). Handy to run by hand after changing settings. */
 function refreshCache() {
-  const json = JSON.stringify(buildData_());
-  CacheService.getScriptCache().put(CACHE_KEY, json, 21600); // kept up to 6 hours
-  if (typeof refreshMealsCache_ === 'function') refreshMealsCache_(); // meal plan (Meals.gs)
+  const json = refreshCalendar();
+  if (typeof refreshMeals === 'function') refreshMeals();
   return json;
 }
 
-/** Run ONCE from the editor: starts the background refresh and fills the cache. */
+/** Run ONCE from the editor: starts the background refreshes and fills the caches. */
 function setupAutoRefresh() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'refreshCache') ScriptApp.deleteTrigger(t);
+    if (['refreshCache', 'refreshCalendar', 'refreshMeals'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
   });
-  ScriptApp.newTrigger('refreshCache').timeBased().everyMinutes(CONFIG.refreshMinutes).create();
+  ScriptApp.newTrigger('refreshCalendar').timeBased().everyMinutes(CONFIG.refreshMinutes).create();
+  if (typeof refreshMeals === 'function') {
+    ScriptApp.newTrigger('refreshMeals').timeBased().everyMinutes(MEALS_CONFIG.refreshMinutes || 15).create();
+  }
   refreshCache();
-  Logger.log('Background refresh every ' + CONFIG.refreshMinutes + ' minutes is on.');
+  Logger.log('Background refresh is on: calendar every ' + CONFIG.refreshMinutes + ' min' +
+    (typeof refreshMeals === 'function' ? ', meal plan every ' + (MEALS_CONFIG.refreshMinutes || 15) + ' min.' : '.'));
+}
+
+/* ---------- Reliability helpers (shared with Meals.gs) ---------- */
+
+/**
+ * Runs one refresh job: skips if the same job is already running, records how long it took and
+ * any error in script properties (see healthReport), and never throws, so a temporary Google or
+ * OneDrive problem doesn't show up as a failed run or replace good data on screen.
+ */
+function runGuarded_(name, fn) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) { Logger.log(name + ': another refresh is still running, skipped'); return null; }
+  const props = PropertiesService.getScriptProperties();
+  const key = 'status_' + name;
+  let st = {};
+  try { st = JSON.parse(props.getProperty(key) || '{}'); } catch (e) { st = {}; }
+  const t0 = Date.now();
+  try {
+    const out = fn();
+    st.lastOk = new Date().toISOString();
+    st.lastMs = Date.now() - t0;
+    st.failsInARow = 0;
+    st.okCount = (st.okCount || 0) + 1;
+    return out;
+  } catch (err) {
+    st.lastError = String(err && err.message || err).slice(0, 300);
+    st.lastErrorAt = new Date().toISOString();
+    st.lastMs = Date.now() - t0;
+    st.failsInARow = (st.failsInARow || 0) + 1;
+    st.failCount = (st.failCount || 0) + 1;
+    Logger.log(name + ' refresh failed (kept the last good copy): ' + st.lastError);
+    return null;
+  } finally {
+    props.setProperty(key, JSON.stringify(st));
+    lock.releaseLock();
+  }
+}
+
+/** Calls fn, and once more after a short pause if Google returns a temporary error. */
+function withRetry_(fn) {
+  try { return fn(); } catch (e) {
+    Utilities.sleep(3000);
+    return fn();
+  }
+}
+
+/** Run from the editor: shows when each refresh last worked and the last error, if any. */
+function healthReport() {
+  const props = PropertiesService.getScriptProperties();
+  ['calendar', 'meals'].forEach(function (name) {
+    const st = JSON.parse(props.getProperty('status_' + name) || '{}');
+    Logger.log(name.toUpperCase() + ': last OK ' + (st.lastOk || 'never') + ' (took ' + (st.lastMs != null ? st.lastMs : '?') + ' ms)' +
+      ' | OK ' + (st.okCount || 0) + ', failed ' + (st.failCount || 0) + ', failing now: ' + (st.failsInARow || 0) +
+      (st.lastError ? ' | last error ' + st.lastErrorAt + ': ' + st.lastError : ''));
+  });
 }
 
 function buildData_() {

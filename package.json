@@ -1,0 +1,12 @@
+{
+  "name": "reterminal-e1003-dashboard",
+  "private": true,
+  "description": "Calendar and meal-plan pages for a Seeed reTerminal E1003 (Google Apps Script + SenseCraft Seeedash)",
+  "scripts": {
+    "build": "cd source && python3 build.py",
+    "sample": "python3 tests/make_sample.py",
+    "test": "python3 tests/make_sample.py && node tests/gas_mock.js",
+    "render": "node tests/render.js seeedash/meals-this-week-upload.html tests/out/meals-this.js tests/out/meals-this.png && node tests/render.js seeedash/meals-next-week-upload.html tests/out/meals-next.js tests/out/meals-next.png && node tests/render.js seeedash/calendar-upload.html tests/out/calendar.js tests/out/calendar.png"
+  },
+  "devDependencies": { "playwright": "^1.48.0" }
+}

@@ -2,3 +2,10 @@
 *.local.html
 *.local.gs
 private/
+apps-script/Config.gs
+.clasp.json
+
+# test output
+tests/out/
+tests/sample/
+node_modules/

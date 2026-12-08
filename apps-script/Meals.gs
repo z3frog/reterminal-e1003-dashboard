@@ -14,32 +14,18 @@
  * Test it: choose testMealPlan in the function menu and click Run, then read the log.
  */
 
-const MEALS_CONFIG = {
-  // OneDrive: right-click the file > Share > "Anyone with the link can view" > Copy link.
-  shareUrl: 'PASTE_ONEDRIVE_SHARE_LINK_HERE',
-
-  // How many of the most recent tabs (from the left) to look through for this / next week.
-  tabs: 3,
-
-  // Cells to show from each tab.
-  range: 'A1:H7',
-
-  // Rows whose first cell matches one of these are drawn as lighter sub-rows.
-  subRowLabels: ['Kids'],
-
-  // How today's column stands out:
-  //   'invert'  black column with white text, and wider (strongest)
-  //   'outline' thick black frame, bigger text, and wider
-  //   'dim'     other days drawn in gray, today in black, and wider
-  todayStyle: 'invert',
-};
+// Settings (MEALS_CONFIG) live in Config.gs.
 
 const MEALS_CACHE_KEY = 'meals_data_v2';
 
 /** Called from doGet in Code.gs. */
 function mealsResponse_(params) {
-  let json = CacheService.getScriptCache().get(MEALS_CACHE_KEY);
-  if (!json) json = refreshMealsCache_();
+  let json = CacheService.getScriptCache().get(MEALS_CACHE_KEY) ||
+    PropertiesService.getScriptProperties().getProperty(MEALS_CACHE_KEY);
+  if (!json) {
+    try { json = refreshMealsCache_(); }
+    catch (err) { json = JSON.stringify({ error: String(err.message || err), updated: Utilities.formatDate(new Date(), CONFIG.timeZone, 'HH:mm') }); }
+  }
 
   const data = JSON.parse(json);
   if (data.tables) {
@@ -71,16 +57,28 @@ function mealsResponse_(params) {
     .setMimeType(ContentService.MimeType.JAVASCRIPT);
 }
 
-/** Rebuilds the meal plan data. Called by the background refresh in Code.gs. */
+/**
+ * Background refresh of the meal plan (runs every MEALS_CONFIG.refreshMinutes).
+ * If OneDrive is slow or fails, the last good meal plan stays on screen and the error is only logged.
+ */
+function refreshMeals() {
+  return runGuarded_('meals', function () {
+    try {
+      return refreshMealsCache_();
+    } catch (err) {
+      const cache = CacheService.getScriptCache();
+      const old = cache.get(MEALS_CACHE_KEY);
+      if (old) cache.put(MEALS_CACHE_KEY, old, 21600); // keep showing the last good copy
+      throw err;
+    }
+  });
+}
+
+/** Downloads and parses the workbook now, and stores the result. Throws on failure. */
 function refreshMealsCache_() {
-  let data;
-  try {
-    data = buildMealsData_();
-  } catch (err) {
-    data = { error: String(err.message || err), updated: Utilities.formatDate(new Date(), CONFIG.timeZone, 'HH:mm') };
-  }
-  const json = JSON.stringify(data);
+  const json = JSON.stringify(buildMealsData_());
   CacheService.getScriptCache().put(MEALS_CACHE_KEY, json, 21600);
+  if (json.length < 9000) PropertiesService.getScriptProperties().setProperty(MEALS_CACHE_KEY, json); // long-term backup
   return json;
 }
 
@@ -177,6 +175,22 @@ function pickWeek_(tables, params, todayStr) {
 function downloadWorkbook_(shareUrl) {
   const withParam = function (u, p) { return u + (u.indexOf('?') >= 0 ? '&' : '?') + p; };
   const notes = [];
+
+  // Fast path: the address that worked last time.
+  const known = PropertiesService.getScriptProperties().getProperty('meals_download_url');
+  if (known) {
+    try {
+      const r = fetchFollowingRedirects_(known);
+      const b = r.resp.getContent();
+      if (r.resp.getResponseCode() === 200 && b.length > 4 && b[0] === 0x50 && b[1] === 0x4B) {
+        return r.resp.getBlob().setContentType('application/zip');
+      }
+      notes.push('saved address: ' + r.trail.join(' > '));
+    } catch (e) {
+      notes.push('saved address: ' + e.message);
+    }
+  }
+
   const candidates = [withParam(shareUrl, 'download=1')];
 
   // Newer OneDrive links redirect to onedrive.live.com/:x:/g/personal/...; ask that page for the file.
@@ -195,11 +209,15 @@ function downloadWorkbook_(shareUrl) {
   candidates.push('https://api.onedrive.com/v1.0/shares/u!' +
     Utilities.base64EncodeWebSafe(shareUrl).replace(/=+$/, '') + '/root/content');
 
+  const props = PropertiesService.getScriptProperties();
+  const started = Date.now();
   for (let i = 0; i < candidates.length; i++) {
+    if (Date.now() - started > 90000) { notes.push('gave up after 90 s'); break; } // stay far below the 6-minute limit
     try {
       const r = fetchFollowingRedirects_(candidates[i]);
       const bytes = r.resp.getContent();
       if (r.resp.getResponseCode() === 200 && bytes.length > 4 && bytes[0] === 0x50 && bytes[1] === 0x4B) {
+        if (candidates[i] !== known) props.setProperty('meals_download_url', candidates[i]);
         return r.resp.getBlob().setContentType('application/zip'); // .xlsx files are zip archives
       }
       notes.push('try ' + (i + 1) + ': ' + r.trail.join(' > ') + ' (not a workbook)');
